@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "infra2027-assignment1"
+version = "1.0.0"
+description = "Infra2027 Assignment 1: Mini-SGLang Inference Engine & MoE/FP8 GPU Kernels (CS336-style starter repo)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.5.0",
+    "numpy>=1.26.0",
+    "einops>=0.8.0",
+    "pyyaml>=6.0",
+    "rich>=13.0",
+]
+
+[project.optional-dependencies]
+gpu = [
+    "triton>=3.1.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["infra2027"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "cpu: Pure-Python/CPU logic tests (run locally on Mac or any machine)",
+    "gpu: Requires CUDA + Triton GPU (A100 SM80 or H100 SM90)",
+    "sm90: Requires NVIDIA Hopper SM90+ (H100) for native FP8 Tensor Core tests",
+]
