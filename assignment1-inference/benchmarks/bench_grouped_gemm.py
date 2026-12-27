@@ -1,7 +1,10 @@
 """Deliverable 4 Benchmark: Contiguous/Masked Grouped GEMM TFLOPS & CUDA Graph Overhead.
 
-Run on Modal H100/A100:
-    modal run modal_run.py --gpu H100 --cmd "python benchmarks/bench_grouped_gemm.py"
+Run from ``assignment1-inference/``:
+    uv run python -m benchmarks.bench_grouped_gemm
+
+Or on Modal H100/A100:
+    modal run modal_run.py --gpu H100 --cmd "python -m benchmarks.bench_grouped_gemm"
 """
 
 from __future__ import annotations

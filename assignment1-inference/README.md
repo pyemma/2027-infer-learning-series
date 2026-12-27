@@ -66,4 +66,5 @@ modal run modal_run.py --gpu H100 --cmd "python benchmarks/bench_grouped_gemm.py
 ```bash
 bash scripts/setup_runpod.sh
 uv run pytest -v
+uv run python -m benchmarks.bench_grouped_gemm
 ```

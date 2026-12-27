@@ -62,6 +62,7 @@ modal run modal_run.py --gpu H100 --cmd "python benchmarks/bench_grouped_gemm.py
 bash scripts/setup_runpod.sh
 uv run pytest -v           # 运行全部 GPU + CPU 测试
 uv run pytest -v -m cpu    # 仅运行纯 CPU 逻辑测试（适合本地开发调试）
+uv run python -m benchmarks.bench_grouped_gemm   # 运行 benchmark
 ```
 
 > **架构兼容说明**：Part 1–3 与 Part 4A（BF16/FP16 Grouped GEMM）在 A100（SM80）和 H100（SM90）上均可完整运行；Part 4B 中依赖 Hopper 原生 FP8 Tensor Core（`e4m3fn`）的测试会按 `compute_capability >= (9, 0)` 自动 guard。
@@ -96,7 +97,7 @@ uv run pytest -v -m cpu    # 仅运行纯 CPU 逻辑测试（适合本地开发�
 ### 2.3 实现 Hints（不剧透）
 
 - **边分裂（Node Split）画图再写**：假设现有边为 `[t0, t1, t2, t3]`（对应 KV `[k0, k1, k2, k3]`），新查询为 `[t0, t1, t9]`。匹配长度 `lcp = 2` 时，需要创建一个新的中间节点持有 `[t0, t1]` 与 `[k0, k1]`，原节点截断为 `[t2, t3]` 与 `[k2, k3]` 并挂为中间节点的子节点。**特别注意**：新中间节点的 `lock_ref` 必须继承原节点的 `lock_ref`，否则正在使用原节点的请求会失去祖先保护！
-- **页对齐 vs Token 对齐**：Part 1 的单测使用 `block_size=1`，一个 token 对应一个 KV 索引。Part 2 和端到端测试会用 `block_size=16` 构造 `RadixCache`。此时建议以完整页为缓存粒度：`key` 的长度是 `block_size` 的整数倍，`value` 每 `block_size` 个 token 存一个页 ID，分裂只发生在页边界。`evict` 和 `total_cached_tokens` 的计数单位请在调度器里保持一致。
+- **页对齐 vs Token 对齐**：Part 1 的单测使用 `block_size=1`，一个 token 对应一个 KV 索引。Part 2 和端到端测试会用 `block_size=16` 构造 `RadixCache`。此时建议以完整页为缓存粒度：`key` 的长度是 `block_size` 的整数倍，`value` 每 `block_size` 个 token 存一个页 ID，分裂只发生在页边界。`RadixNode.children` 的 key 是子节点第一页的完整 token 元组（`block_size=1` 时就是单元素元组），避免首 token 相同的两页冲突。`evict` 和 `total_cached_tokens` 的计数单位请在调度器里保持一致。
 - **高效 LRU 淘汰**：可以用 `heapq` 维护 `(last_access_time, id(node), node)`（中间的 `id` 避免时间相同时去比较 `RadixNode`），在弹出时二次校验该节点当前是否仍是 `lock_ref == 0` 的叶子节点（lazy deletion），实现简洁且避免手写复杂双向链表。
 
 ### 2.4 思考与 Profiling 验收题（Deliverable 1）
@@ -124,14 +125,14 @@ uv run pytest -v -m cpu    # 仅运行纯 CPU 逻辑测试（适合本地开发�
    - 维护 `waiting` 队列与 `running` 列表。`schedule()` 每步产出一个 `ScheduleBatch`，必填字段是 `prefill_reqs`、`prefill_chunk_lens` 和 `decode_reqs`；`input_ids`、`positions`、`is_prefill_mask` 是可选辅助字段。
    - `update_after_step(batch, next_tokens)` 在前向结束后推进 `computed_tokens`、追加 `output_ids`，并处理请求结束：释放或把页交给 `RadixCache`，解除 `lock_ref`。
    - **预算不变量**：每步总 token 数满足 `batch.num_prefill_tokens + batch.num_decode_tokens <= max_num_batched_tokens`，每个 prefill chunk 不超过 `chunked_prefill_size`，同时运行的请求数不超过 `max_running_requests`。优先安排正在 decode 的请求（每个 1 个 token），剩余预算再分给 prefill chunk。
-   - **抢占（Preemption）**：当新分配的 decode KV 页耗尽且 `RadixCache.evict()` 后仍不足时，按 LIFO（或最低优先级）抢占一个 running 请求，释放其 KV 页并回退到 `waiting` 队列等待重算。被抢占的请求保留已生成的 `output_ids`，把 `computed_tokens` 归零后重新 prefill。`Request.is_prefill` 以 `prompt_len` 为界，测试里的执行方也按这个边界判断是否采样。
+   - **抢占（Preemption）**：当新分配的 decode KV 页耗尽且 `RadixCache.evict()` 后仍不足时，按 LIFO（或最低优先级）抢占一个 running 请求，释放其 KV 页并回退到 `waiting` 队列等待重算。被抢占的请求保留已生成的 `output_ids`，把 `computed_tokens` 归零后重新 prefill。prefill 的终点统一由 `Request.prefill_len` 给出：还没有输出时它等于 `prompt_len`，prefill 完成后采样第一个输出 token；已有输出时它等于 `total_len - 1`，重算的是 `all_token_ids[:-1]`，重算完成时不采样，下一步再对最后一个输出 token 做正常 decode。`Request.is_prefill` 和 `remaining_prefill_tokens` 都以 `prefill_len` 为准。
 2. **Overlap Execution Loop (`OverlapExecutor`)**
    - 在独立 CUDA Stream 或双缓冲 metadata 结构下，使第 $t+1$ 步的 CPU 调度逻辑与第 $t$ 步的 GPU 计算异步重叠；确保在需要读取 `next_token` 做停止条件判断（EOS / `max_new_tokens`）时同步语义正确，不发生多吐 token 或越界读写。
    - 当前接口里的 `step_fn` 直接返回主机侧的 `dict[str, int]`，单测只检查停止语义。若要提前调度第 $t+1$ 步，需要处理“上一步结果尚未提交”的状态，并在拿到 EOS 后丢弃为该请求多排的一步。
 
 ### 3.3 实现 Hints（不剧透）
 
-- **统一 Prefill 与 Decode 的位置索引**：每个请求维护 `computed_tokens`（包含 RadixCache 命中的前缀长度与已完成 prefill chunk 的长度）。本步若分配到 `chunk_len` 个 prefill token，其位置编码就是 `[computed_tokens, ..., computed_tokens + chunk_len - 1]`。当 `computed_tokens == prompt_len` 时自动转入 decode 阶段。
+- **统一 Prefill 与 Decode 的位置索引**：每个请求维护 `computed_tokens`（包含 RadixCache 命中的前缀长度与已完成 prefill chunk 的长度）。本步若分配到 `chunk_len` 个 prefill token，其位置编码就是 `[computed_tokens, ..., computed_tokens + chunk_len - 1]`。当 `computed_tokens == prefill_len` 时自动转入 decode 阶段。
 - **状态推进时机**：`schedule()` 返回时 `computed_tokens` 必须仍是本步开始前的值，因为执行方靠它判断 chunk 的起点和是否该采样。推进动作放在 `update_after_step` 里。
 - **前缀全部命中**：如果整个 prompt 都命中缓存，至少保留最后一个 prompt token 重新计算，否则拿不到采样所需的 logits。
 - **消灭隐式同步**：PyTorch 中任何 `if token_id.item() == eos_id:` 都会强行触发 `cudaStreamSynchronize()`。Overlap 模式下，可以把上一步的采样结果先留在 GPU tensor 中异步拷贝到 pinned host memory（`non_blocking=True`），等下一步 forward 发射完再读取检查。

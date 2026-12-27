@@ -23,6 +23,13 @@ class Scheduler:
           budget is split across waiting/in-progress prefill chunks.
         - On KV page exhaustion (after attempting `radix_cache.evict`), preempt a running
           request (LIFO), free its KV pages, and re-queue it into `waiting`.
+        - Prefill / preemption contract (see ``Request.prefill_len``):
+          keep ``output_ids`` on preemption, reset ``computed_tokens`` to 0, and
+          recompute through ``prefill_len``. A prefill chunk is
+          ``all_token_ids[computed_tokens : computed_tokens + chunk_len]``.
+          When the chunk reaches ``prefill_len``, emit a sampled token only if
+          ``output_ids`` is empty; otherwise the next step decodes the last
+          existing output token (no sample on the recompute boundary).
     """
 
     def __init__(

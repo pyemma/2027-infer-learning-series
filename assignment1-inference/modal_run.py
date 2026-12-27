@@ -8,7 +8,7 @@ Usage:
     modal run modal_run.py --gpu A100 --pytest-args "-k test_paged_attention -v"
 
     # Run a benchmark script
-    modal run modal_run.py --gpu H100 --cmd "python benchmarks/bench_grouped_gemm.py"
+    modal run modal_run.py --gpu H100 --cmd "python -m benchmarks.bench_grouped_gemm"
 """
 
 from __future__ import annotations

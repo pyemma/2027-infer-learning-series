@@ -49,12 +49,24 @@ class Request:
         return len(self.prompt_ids) + len(self.output_ids)
 
     @property
+    def prefill_len(self) -> int:
+        """Tokens that must be (re)computed before the next decode step.
+
+        Equals ``prompt_len`` when no outputs exist yet. After preemption with
+        existing ``output_ids``, equals ``total_len - 1`` so recompute covers
+        ``all_token_ids[:-1]`` and the next step decodes the last output token.
+        """
+        if not self.output_ids:
+            return self.prompt_len
+        return self.total_len - 1
+
+    @property
     def is_prefill(self) -> bool:
-        return self.computed_tokens < self.prompt_len
+        return self.computed_tokens < self.prefill_len
 
     @property
     def remaining_prefill_tokens(self) -> int:
-        return max(0, self.prompt_len - self.computed_tokens)
+        return max(0, self.prefill_len - self.computed_tokens)
 
     @property
     def is_finished(self) -> bool:

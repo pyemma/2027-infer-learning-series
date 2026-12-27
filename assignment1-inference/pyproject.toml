@@ -29,6 +29,7 @@ packages = ["infra2027"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra"
 markers = [
     "cpu: Pure-Python/CPU logic tests (run locally on Mac or any machine)",

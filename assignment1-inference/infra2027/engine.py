@@ -14,6 +14,15 @@ class MiniSGLangEngine:
     Students do NOT need to modify this file; once Part 1 and Part 2 are implemented,
     `engine.generate_batch(...)` will run end-to-end continuous batching with
     chunked prefill and prefix caching on `ToyMiniLM`.
+
+    Prefill / preemption contract (must match Scheduler + Request.prefill_len):
+      - A prefill chunk is ``all_token_ids[computed_tokens : computed_tokens + chunk_len]``.
+      - When a chunk reaches ``prefill_len``, sample the next token only if
+        ``output_ids`` is empty. A recomputed request with existing outputs does
+        not sample; the next step is a normal decode of the last output token.
+      - Stored KV for a request is discarded whenever its length does not equal
+        the chunk's start position; any missing prefix is materialized from
+        ``all_token_ids`` before running the chunk.
     """
 
     def __init__(
@@ -42,6 +51,30 @@ class MiniSGLangEngine:
         self.scheduler.add_request(req)
         return req
 
+    def _kv_len(self, past_kvs: list[tuple[torch.Tensor, torch.Tensor]] | None) -> int:
+        if not past_kvs:
+            return 0
+        return int(past_kvs[0][0].shape[0])
+
+    def _resolve_past_kvs(
+        self, req: Request, start: int
+    ) -> list[tuple[torch.Tensor, torch.Tensor]] | None:
+        """Return KV whose length equals ``start``, materializing any missing prefix."""
+        past_kvs = self._req_kvs.get(req.req_id)
+        kv_len = self._kv_len(past_kvs)
+        if past_kvs is not None and kv_len != start:
+            # Stale after preemption (or any mismatch): discard and rebuild.
+            self._req_kvs.pop(req.req_id, None)
+            past_kvs = None
+            kv_len = 0
+        if start > kv_len:
+            prefix = req.all_token_ids[kv_len:start]
+            _, past_kvs = self.model.forward_sequence(
+                prefix, start_pos=kv_len, past_kvs=past_kvs, device=self.device
+            )
+            self._req_kvs[req.req_id] = past_kvs
+        return past_kvs
+
     @torch.no_grad()
     def step(self) -> list[StepOutput]:
         batch = self.scheduler.schedule()
@@ -54,31 +87,21 @@ class MiniSGLangEngine:
         # Execute prefill chunks
         for req, chunk_len in zip(batch.prefill_reqs, batch.prefill_chunk_lens):
             start = req.computed_tokens
-            chunk = req.prompt_ids[start : start + chunk_len]
-            # If RadixCache skipped a prefix without pre-populating ToyMiniLM tensors,
-            # materialize the cached prefix KV transparently for functional verification.
-            past_kvs = self._req_kvs.get(req.req_id)
-            if start > 0 and past_kvs is None:
-                _, past_kvs = self.model.forward_sequence(
-                    req.prompt_ids[:start], start_pos=0, past_kvs=None, device=self.device
-                )
+            chunk = req.all_token_ids[start : start + chunk_len]
+            past_kvs = self._resolve_past_kvs(req, start)
             logits, new_kvs = self.model.forward_sequence(
                 chunk, start_pos=start, past_kvs=past_kvs, device=self.device
             )
             self._req_kvs[req.req_id] = new_kvs
-            if start + chunk_len >= req.prompt_len:
-                tok = self._sample(logits, req.sampling_params)
-                next_tokens[req.req_id] = tok
+            # Sample only when finishing the initial prompt prefill (no outputs yet).
+            if start + chunk_len >= req.prefill_len and not req.output_ids:
+                next_tokens[req.req_id] = self._sample(logits, req.sampling_params)
 
         # Execute decode tokens
         for req in batch.decode_reqs:
             last_tok = req.output_ids[-1]
-            start = req.prompt_len + len(req.output_ids) - 1
-            past_kvs = self._req_kvs.get(req.req_id)
-            if past_kvs is None:
-                _, past_kvs = self.model.forward_sequence(
-                    req.all_token_ids[:-1], start_pos=0, past_kvs=None, device=self.device
-                )
+            start = req.total_len - 1
+            past_kvs = self._resolve_past_kvs(req, start)
             logits, new_kvs = self.model.forward_sequence(
                 [last_tok], start_pos=start, past_kvs=past_kvs, device=self.device
             )

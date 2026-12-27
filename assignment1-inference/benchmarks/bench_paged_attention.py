@@ -1,7 +1,10 @@
 """Deliverable 3 Benchmark: Paged Decode Attention HBM Bandwidth & Split-K Sweep.
 
-Run on Modal H100/A100:
-    modal run modal_run.py --gpu H100 --cmd "python benchmarks/bench_paged_attention.py"
+Run from ``assignment1-inference/``:
+    uv run python -m benchmarks.bench_paged_attention
+
+Or on Modal H100/A100:
+    modal run modal_run.py --gpu H100 --cmd "python -m benchmarks.bench_paged_attention"
 """
 
 from __future__ import annotations

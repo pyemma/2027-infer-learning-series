@@ -42,12 +42,17 @@ class KVCachePool:
 
 @dataclass
 class RadixNode:
-    """One node in the compressed RadixAttention prefix tree."""
+    """One node in the compressed RadixAttention prefix tree.
+
+    ``children`` is keyed by the full token tuple of the child's first page
+    (length ``block_size``; a 1-tuple when ``block_size=1``). Using the whole
+    first-page key avoids collisions when two pages share the same first token.
+    """
 
     key: tuple[int, ...] = field(default_factory=tuple)
     value: list[int] = field(default_factory=list)  # KV slot / physical page indices
     parent: RadixNode | None = None
-    children: dict[int, RadixNode] = field(default_factory=dict)
+    children: dict[tuple[int, ...], RadixNode] = field(default_factory=dict)
     lock_ref: int = 0
     last_access_time: int = 0
 
