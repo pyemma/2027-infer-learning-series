@@ -1,6 +1,6 @@
 # Infra2027 Assignment 1: Mini-SGLang Inference Engine & MoE/FP8 GPU Kernels
 
-**Version**: 1.2 (interface signatures in this handout are authoritative; `infra2027/part{1,2,3,4}_*.py` list only the names to implement)  
+**Version**: 1.3 (interface signatures in this handout are authoritative; `infra2027/part{1,2,3,4,5}_*.py` list only the names to implement)  
 **Target Hardware**: Single NVIDIA H100 (SM90, 80GB) or A100 (SM80, 80GB) via RunPod / Modal (local CPU sanity tests included)  
 **Prerequisites**: Comfortable with PyTorch, Transformer forward inference, and basic CUDA/Triton programming (CS336-level background)
 
@@ -14,6 +14,7 @@ Modern LLM inference performance is no longer decided by a single operator. It d
 2. **Part 2 — Continuous Batching, Chunked Prefill & Overlap Scheduling**: Implement a token-budgeted hybrid-batch scheduler with CPU/GPU overlap scheduling to remove long-prefill head-of-line blocking of decode.
 3. **Part 3 — Paged Decode Attention Kernel (Triton)**: Hand-write a paged decode attention operator that supports GQA and Split-K (FlashDecoding), and push HBM bandwidth utilization toward the hardware limit.
 4. **Part 4 — MoE Grouped GEMM & Block-Scaled FP8 Kernel (DeepGEMM path)**: Implement Contiguous and Masked M-Grouped GEMM layouts (CUDA Graph–compatible, zero host sync) and, on H100 (SM90), fine-grained `1×128 / 128×128` block-scaled FP8 GEMM.
+5. **Part 5 — GPU Paged KV Engine, Decode CUDA Graph & Async Stream Overlap**: Implement a physical paged-KV tensor + page table, a vectorized sampler, Mini-SGLang-style decode CUDA Graph capture/replay with dummy-page padding, and a single-GPU dual-stream overlap loop with `lazy_free`.
 
 ### System Dataflow
 
@@ -29,19 +30,22 @@ Incoming Requests
 └──────────┬──────────────────┬───────────┘
            │ match / lock     │ step metadata
            ▼                  ▼
-┌──────────────────────┐  ┌──────────────────────────────────────┐
-│ RadixCache & Paged   │  │ GPU Execution Engine                 │
-│ KV Pool (Part 1)     │  │  - Paged Decode Attention (Part 3)   │
-│ - Prefix Tree + LRU  │  │  - MoE Contiguous/Masked Grouped     │
-│ - Physical Page Pool │  │    & Block-Scaled FP8 GEMM (Part 4)  │
-└──────────────────────┘  └──────────────────────────────────────┘
+┌──────────────────────┐  ┌──────────────────────────────────────────┐
+│ RadixCache & Paged   │  │ GPU Execution Engine                     │
+│ KV Pool (Part 1)     │  │  - Paged Decode Attention (Part 3)       │
+│ - Prefix Tree + LRU  │  │  - MoE Contiguous/Masked Grouped         │
+│ - Physical Page Pool │  │    & Block-Scaled FP8 GEMM (Part 4)      │
+└──────────────────────┘  │  - PagedKV + PageTable + GraphRunner     │
+                          │    + AsyncOverlapEngine (Part 5)         │
+                          └──────────────────────────────────────────┘
 ```
 
 ### Code Organization and Adapter Wiring (CS336 Style)
 
-- `infra2027/part{1,2,3,4}_*.py` **list only the names to implement**. They do not provide class/function skeletons or signatures. Write implementations from scratch against the exact signatures in this handout (and the PDF).
+- `infra2027/part{1,2,3,4,5}_*.py` **list only the names to implement**. They do not provide class/function skeletons or signatures. Write implementations from scratch against the exact signatures in this handout (and the PDF).
 - All `pytest` and benchmark entry points import **only** through `tests/adapters.py`. Each starter adapter raises `NotImplementedError` until you wire your implementation.
 - Wiring: after implementing in the corresponding `part*.py`, `import` your classes/functions in `tests/adapters.py` and construct or call them from `get_*` / `run_*` (keep the adapter function signatures unchanged).
+- Provided scaffolding: `infra2027/gpu_model.py` exposes `TinyGPULM` with a paged-KV `decode_forward` used by Part 5 Graph / overlap tests. Keep `ToyMiniLM` and `MiniSGLangEngine` unchanged so Parts 1–2 never break.
 
 ### Environment and Test Commands
 
@@ -59,7 +63,7 @@ modal run modal_run.py
 modal run modal_run.py --gpu A100 --pytest-args "-k paged_attention -v"
 
 # Run a benchmark script
-modal run modal_run.py --gpu H100 --cmd "python -m benchmarks.bench_grouped_gemm"
+modal run modal_run.py --gpu H100 --cmd "python -m benchmarks.bench_cuda_graph"
 ```
 
 #### Option B: Run directly on a RunPod single-GPU instance
@@ -68,10 +72,10 @@ modal run modal_run.py --gpu H100 --cmd "python -m benchmarks.bench_grouped_gemm
 bash scripts/setup_runpod.sh
 uv run pytest -v           # run all GPU + CPU tests
 uv run pytest -v -m cpu    # CPU-only logic tests (good for local development)
-uv run python -m benchmarks.bench_grouped_gemm   # run benchmarks
+uv run python -m benchmarks.bench_cuda_graph   # Part 5 CUDA Graph benchmark
 ```
 
-> **Architecture notes**: Parts 1–3 and Part 4A (BF16/FP16 Grouped GEMM) run fully on both A100 (SM80) and H100 (SM90). Part 4B tests that need Hopper-native FP8 Tensor Cores (`e4m3fn`) are automatically guarded by `compute_capability >= (9, 0)`.
+> **Architecture notes**: Parts 1–3, Part 4A (BF16/FP16 Grouped GEMM), and Part 5 run fully on both A100 (SM80) and H100 (SM90). Part 4B tests that need Hopper-native FP8 Tensor Cores (`e4m3fn`) are automatically guarded by `compute_capability >= (9, 0)`.
 
 ---
 
@@ -401,9 +405,219 @@ def fp8_block_scaled_gemm_nt(
 
 ---
 
-## 6. End-to-End Integration and Submission Checklist
+## 6. Part 5: GPU Paged KV Engine, Decode CUDA Graph & Async Stream Overlap
 
-`MiniSGLangEngine` is a provided functional harness. It calls your `Scheduler` and `RadixCache` and drives `ToyMiniLM` through `tests/test_end_to_end.py`. Part 3 and Part 4 kernels are graded separately and do not need to plug into this engine. After all tests pass, write a short lab report (`writeup.md` or PDF) covering the four deliverables below:
+Inspired by [Mini-SGLang](https://github.com/sgl-project/mini-sglang) (single-GPU H100/A100 friendly). Parts 1–2 manage *logical* page IDs; Part 5 materializes the **physical** K/V tensors, a device-side page table, a CUDA-Graph decode path, and a true dual-stream overlap loop.
+
+Provided scaffolding: `infra2027/gpu_model.TinyGPULM` exposes `decode_forward(...)` / `prefill_forward(...)`. Its decode path calls your `PagedKVCacheTensor.store_kv_cache` and either an injectable `attn_fn` (tests pass `ref_paged_decode_attention`) or `tests.adapters.run_paged_decode_attention`. Do **not** modify `ToyMiniLM` or `MiniSGLangEngine`.
+
+### 6.1 Background and Core Intuition
+
+1. **Why a physical paged KV tensor?**  
+   Part 1’s `KVCachePool` only tracks free page IDs. Attention and CUDA Graphs need a contiguous device buffer:
+   $$\texttt{kv\_cache}[L,\,2,\,P{+}1,\,H_{\mathrm{kv}},\,S,\,D]$$
+   where page index $P$ (`num_pages`) is a reserved **dummy / scratch page**. Slot addressing is
+   $$\texttt{slot} = \texttt{page\_id}\cdot S + \texttt{offset},\qquad 0 \le \texttt{offset} < S.$$
+
+2. **Why a reserved dummy page + dummy page-table row?**  
+   CUDA Graphs require **static shapes**. When `actual_bs < bucket_bs`, pad the batch with dummy requests whose `block_table` row is filled with the dummy page id. Writes from padded slots land only on the dummy page, so real KV pages are never corrupted.
+
+3. **CUDA Graph capture / replay for decode**  
+   Decode launches many tiny kernels; CPU launch overhead dominates. Capture once into `torch.cuda.CUDAGraph` with fixed addresses, then each step only `.copy_()` into static buffers and `graph.replay()`. Capture buckets largest→smallest and share one `graph.pool()` to cut memory.
+
+4. **Dual-stream overlap + `lazy_free`**  
+   Use a dedicated compute stream for the forward, async D2H of sampled tokens into a **pinned** host buffer (`pin_memory=True`, `non_blocking=True`), and keep `next_tokens` on GPU to feed step $t{+}1$. When a request finishes, **defer** freeing its pages by one step (`lazy_free`) so an in-flight kernel never reads a recycled page.
+
+### 6.2 Specs and Exact Interfaces
+
+Implement the following names in `infra2027/part5_gpu_engine.py`, and wire them through the Part 5 adapters in `tests/adapters.py`.
+
+#### `PagedKVCacheTensor`
+
+```python
+class PagedKVCacheTensor:
+    def __init__(
+        self,
+        num_layers: int,
+        num_pages: int,
+        num_kv_heads: int,
+        page_size: int,
+        head_dim: int,
+        dtype: torch.dtype = torch.bfloat16,
+        device: torch.device | str = "cpu",
+    ) -> None: ...
+    def get_layer_kv(self, layer_idx: int) -> tuple[torch.Tensor, torch.Tensor]: ...
+    def store_kv_cache(
+        self,
+        layer_idx: int,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        slot_indices: torch.Tensor,
+    ) -> None: ...
+```
+
+| Member / method | Contract |
+|---|---|
+| `self.kv_cache` | Shape `[num_layers, 2, num_pages + 1, num_kv_heads, page_size, head_dim]`. Index `[:, :, num_pages, ...]` is the dummy page. Prefer exposing the buffer as an attribute named `kv_cache`. |
+| `get_layer_kv(layer_idx)` | Return `(k_cache, v_cache)` views, each `[num_pages + 1, num_kv_heads, page_size, head_dim]` (same storage as `kv_cache[layer_idx, 0/1]`). |
+| `store_kv_cache(layer_idx, k, v, slot_indices)` | `k, v: [N, num_kv_heads, head_dim]`; `slot_indices: [N]` int32/int64 physical slots. Write token $i$ into `(page=slot//page_size, offset=slot%page_size)`. Must run on CPU and CUDA **without host sync** in the write path. |
+
+**Invariant**: writing the dummy page must never modify real pages `[0, num_pages)`.
+
+#### `PageTable`
+
+```python
+class PageTable:
+    def __init__(
+        self,
+        max_running_reqs: int,
+        max_pages_per_seq: int,
+        num_pages: int,
+        page_size: int = 16,
+        device: torch.device | str = "cpu",
+        with_token_pool: bool = True,
+    ) -> None: ...
+    def allocate_row(self) -> int: ...
+    def free_row(self, row_idx: int) -> None: ...
+    def write_pages(
+        self,
+        row_idx: int,
+        page_ids: list[int] | torch.Tensor,
+        start: int = 0,
+    ) -> None: ...
+    def get_block_table(
+        self,
+        row_indices: list[int] | torch.Tensor,
+        pad_to: int | None = None,
+    ) -> torch.Tensor: ...
+    @property
+    def dummy_row_idx(self) -> int: ...
+    @property
+    def dummy_page_id(self) -> int: ...
+```
+
+| Member / method | Contract |
+|---|---|
+| `self.page_table` | `int32` tensor `[max_running_reqs + 1, max_pages_per_seq]` on `device`. Row `max_running_reqs` is the reserved dummy row, pre-filled with `dummy_page_id == num_pages`. |
+| `self.token_pool` | Optional `int32` tensor with the same shape (token ids for dummy/padded rows); allocate when `with_token_pool=True`. |
+| `allocate_row() -> int` | Return a free row in `[0, max_running_reqs)`. Raise `RuntimeError` or `ValueError` if none remain. |
+| `free_row(row_idx)` | Return the row to the free set. |
+| `write_pages(row_idx, page_ids, start=0)` | Write physical page IDs into `page_table[row_idx, start:start+len]`. |
+| `get_block_table(row_indices, pad_to=None)` | Return `[B, max_pages_per_seq]` (`int32`). If `pad_to` is set and `pad_to > B`, append `pad_to - B` copies of the dummy row. |
+
+#### `sample_tokens`
+
+```python
+def sample_tokens(
+    logits: torch.Tensor,
+    temperatures: torch.Tensor,
+    top_ks: torch.Tensor | None = None,
+    top_ps: torch.Tensor | None = None,
+) -> torch.Tensor: ...
+```
+
+| Argument / return | Contract |
+|---|---|
+| `logits` | `[B, vocab]` float tensor (CPU or CUDA). |
+| `temperatures` | `[B]` float; `temperature == 0` means **greedy** (`argmax`). |
+| `top_ks` | Optional `[B]` int; keep only the top-$k$ logits per row before sampling. |
+| `top_ps` | Optional `[B]` float in $(0, 1]$; nucleus (top-$p$) filtering after optional top-$k$. |
+| returns | `[B]` integer token ids on the **same device** as `logits`. |
+
+Must be vectorized and free of host sync (no `.item()` / `.cpu()` in the sampling hot path). Runs on both CPU and CUDA.
+
+#### `GraphRunner`
+
+Mini-SGLang-style decode CUDA Graph capture & replay.
+
+```python
+class GraphRunner:
+    def __init__(
+        self,
+        model: TinyGPULM,
+        kv_cache: PagedKVCacheTensor,
+        page_table: PageTable,
+        max_bs: int = 32,
+        graph_bs_list: list[int] | None = None,
+        device: torch.device | str = "cuda",
+        attn_fn: Callable | None = None,
+    ) -> None: ...
+    def can_use_cuda_graph(self, batch_size: int) -> bool: ...
+    def replay(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        block_table: torch.Tensor,
+        context_lens: torch.Tensor,
+        out_slot_indices: torch.Tensor,
+    ) -> torch.Tensor: ...
+    def destroy(self) -> None: ...
+```
+
+| Method / detail | Contract |
+|---|---|
+| Bucket list | Default `[1, 2, 4, 8, 16, 32]` filtered to `bs <= max_bs`. Capture **largest → smallest**, sharing a single `torch.cuda.CUDAGraph.pool()`. |
+| Static buffers | Pre-allocate on `device`: `input_ids [max_bs]`, `positions [max_bs]`, `block_table [max_bs, max_pages_per_seq]`, `context_lens [max_bs]`, `out_slot_indices [max_bs]` (`int32`), and `logits [max_bs, vocab]` (float). |
+| Capture body | Warm up once, then record `model.decode_forward(...)` (with the provided `attn_fn` if not `None`) writing into the static `logits` buffer. |
+| `can_use_cuda_graph(batch_size)` | `True` iff CUDA is available and `1 <= batch_size <= max(graph_bs_list)`. |
+| `replay(...)` | `actual_bs = input_ids.shape[0]`. Choose the smallest bucket `>= actual_bs`. In-place `.copy_()` the five inputs into static buffers; if `actual_bs < bucket_bs`, pad `block_table` / other inputs using the page table’s **dummy row** / dummy page so real KV pages stay untouched. `graph.replay()`; return `logits[:actual_bs]`. |
+| `destroy()` | Drop graph handles / maps and allow GC (needed before tearing down NCCL / process exit in larger systems). |
+
+#### `AsyncOverlapEngine`
+
+True single-GPU CUDA-stream overlap loop.
+
+```python
+class AsyncOverlapEngine:
+    def __init__(
+        self,
+        model: TinyGPULM,
+        kv_cache: PagedKVCacheTensor,
+        page_table: PageTable,
+        *,
+        graph_runner: GraphRunner | None = None,
+        attn_fn: Callable | None = None,
+        device: torch.device | str = "cuda",
+    ) -> None: ...
+    def run_to_completion(
+        self,
+        prompts: list[list[int]],
+        max_new_tokens: int,
+        *,
+        temperature: float = 0.0,
+        top_k: int | None = None,
+        top_p: float | None = None,
+        eos_token_id: int | None = None,
+    ) -> list[list[int]]: ...
+```
+
+| Method / detail | Contract |
+|---|---|
+| `__init__` | Create a dedicated **compute stream**, a `torch.cuda.Event` (e.g. `copy_done_event`), and a pinned host buffer for async D2H of sampled token ids. Prefer GraphRunner for decode when `can_use_cuda_graph` is true; otherwise eager `decode_forward`. |
+| Prefill | Eagerly prefill each prompt into `kv_cache` via `TinyGPULM.prefill_forward` (allocate page-table rows / pages as needed). |
+| Decode loop | Launch step $t$ on the compute stream; sample with `sample_tokens` on GPU; async-copy tokens to pinned host (`non_blocking=True`); feed GPU-side `next_tokens` as `input_ids` for step $t{+}1` without an intervening host sync when possible. |
+| `lazy_free` | When a request finishes, defer releasing its pages / page-table row by **one** decode step so an in-flight kernel cannot read a freed page. After `run_to_completion` returns, no pages should remain permanently leaked (optional `pending_lazy_free` should be empty if you expose it). |
+| `run_to_completion` | Return `list[list[int]]` — generated token ids per prompt (length `max_new_tokens`, or shorter if `eos_token_id` is hit). Under greedy decoding, results must match a synchronous eager decode baseline token-for-token. |
+
+### 6.3 Implementation Hints (No Spoilers)
+
+- **Slot scatter without Python loops**: reshape each layer’s K/V cache to `[num_tokens_capacity, H_kv, D]` with `num_tokens_capacity = (num_pages + 1) * page_size`, then index-copy with `slot_indices`. Keep a view API that still exposes the paged layout to attention.
+- **Padding inputs for Graph replay**: copy the dummy row’s `block_table` slice into padded batch rows; set padded `context_lens` to a safe small value (e.g. 1) and padded `out_slot_indices` to a slot on the dummy page.
+- **Shared graph pool**: `pool = None` on the first (largest) capture; afterwards `pool = graph.pool()` for every smaller bucket — this is the Mini-SGLang pattern and materially reduces peak memory.
+- **No sync in the overlap hot path**: never call `.item()` / `.cpu()` / `torch.cuda.synchronize()` between launching step $t$ and step $t{+}1$. Read the pinned host mirror of step $t$’s tokens only after `copy_done_event` and after step $t{+}1` has been queued (or at loop end).
+- **Testing without Part 3**: pass `attn_fn=ref_paged_decode_attention` into `GraphRunner` / `AsyncOverlapEngine` so Graph capture does not depend on your Triton kernel.
+
+### 6.4 Thinking & Profiling Deliverable (Deliverable 5)
+
+1. **Eager vs CUDA Graph decode**: Run `uv run python -m benchmarks.bench_cuda_graph` on H100 or A100. Report ms/step and tokens/sec for batch sizes `{1, 2, 4, 8, 16, 32}`. Where is the speedup largest, and why does it shrink at large batch?
+2. **Dummy-page padding correctness**: Explain why padding with a dedicated dummy KV page (instead of repeating a real request’s pages) is required for safety under Graph replay, and how you verified real pages are unmodified.
+3. **Overlap + `lazy_free`**: Using Nsight Systems or PyTorch Profiler, compare GPU idle gaps over $\ge 20$ consecutive decode steps with overlap on vs off. Describe a failure mode that appears if you free pages immediately on EOS while the previous step’s attention kernel is still in flight.
+
+---
+
+## 7. End-to-End Integration and Submission Checklist
+
+`MiniSGLangEngine` is a provided functional harness. It calls your `Scheduler` and `RadixCache` and drives `ToyMiniLM` through `tests/test_end_to_end.py`. Parts 3–5 kernels / GPU engine components are graded separately and do not need to plug into this engine. After all tests pass, write a short lab report (`writeup.md` or PDF) covering the five deliverables below:
 
 | Module | Implementation file & `tests/adapters.py` entry | Grading tests | Lab-report deliverable |
 |---|---|---|---|
@@ -411,6 +625,7 @@ def fp8_block_scaled_gemm_nt(
 | Part 2 | `part2_scheduler.py` → `get_scheduler`, `get_overlap_executor` | `tests/test_part2_scheduler.py`, `tests/test_end_to_end.py` | `chunked_prefill_size` TTFT/TPOT curve + Overlap semantics analysis |
 | Part 3 | `part3_paged_attention.py` → `run_paged_decode_attention` | `tests/test_part3_paged_attention.py` | HBM bandwidth utilization across `(B, L)` and Split-K knee analysis |
 | Part 4 | `part4_grouped_gemm.py` → `run_m_grouped_gemm_*`, `run_*fp8*` | `tests/test_part4_grouped_gemm.py` | Uniform/skewed routing TFLOPS, CUDA Graph gains, FP8 outlier accuracy ablation |
+| Part 5 | `part5_gpu_engine.py` → `get_paged_kv_cache_tensor`, `get_page_table`, `run_sample_tokens`, `get_graph_runner`, `get_async_overlap_engine` | `tests/test_part5_gpu_engine.py` | Eager vs CUDA Graph ms/step & tok/s; dummy-page safety; overlap + `lazy_free` analysis |
 
 ### Further Reading (core papers and open-source references for this assignment)
 
@@ -418,6 +633,7 @@ def fp8_block_scaled_gemm_nt(
 - **RadixAttention / SGLang**: Zheng et al., *SGLang: Efficient Execution of Structured Language Model Programs* (NeurIPS 2024); [Mini-SGLang](https://github.com/sgl-project/mini-sglang) & [zero-to-sglang](https://datawhalechina.github.io/zero-to-sglang/eng/)
 - **Chunked Prefill**: Agrawal et al., *Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve* (OSDI 2024)
 - **Block-Scaled FP8 & MoE Grouped GEMM**: DeepSeek-AI, *DeepSeek-V3 Technical Report* (2024); [DeepGEMM](https://github.com/deepseek-ai/DeepGEMM)
+- **CUDA Graphs / decode engines**: Mini-SGLang `GraphRunner` (`python/minisgl/engine/graph.py`); PyTorch `torch.cuda.CUDAGraph`
 
 
 ---
@@ -432,5 +648,6 @@ All `pytest` tests import only from `tests/adapters.py`. Starter adapters defaul
 | Part 2 | `infra2027/part2_scheduler.py` | `get_scheduler`, `get_overlap_executor` | `Scheduler` (including `has_unfinished_requests`), `OverlapExecutor` |
 | Part 3 | `infra2027/part3_paged_attention.py` | `run_paged_decode_attention` | `paged_decode_attention` |
 | Part 4 | `infra2027/part4_grouped_gemm.py` | `run_m_grouped_gemm_*`, `run_*fp8*` | `m_grouped_gemm_contiguous`, `m_grouped_gemm_masked`, `quantize_fp8_1x128`, `quantize_fp8_128x128`, `fp8_block_scaled_gemm_nt` |
+| Part 5 | `infra2027/part5_gpu_engine.py` | `get_paged_kv_cache_tensor`, `get_page_table`, `run_sample_tokens`, `get_graph_runner`, `get_async_overlap_engine` | `PagedKVCacheTensor`, `PageTable`, `sample_tokens`, `GraphRunner`, `AsyncOverlapEngine` |
 
-**Exact signatures, parameter types, defaults, return types, and behavioral contracts are defined in Sections 2–5 of this handout.**
+**Exact signatures, parameter types, defaults, return types, and behavioral contracts are defined in Sections 2–6 of this handout.**
