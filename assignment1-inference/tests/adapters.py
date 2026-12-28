@@ -3,7 +3,7 @@
 Every pytest/benchmark entry point is defined here with a fixed signature.
 Until you wire your code, each adapter raises ``NotImplementedError``.
 
-After implementing the names listed in ``infra2027/part{1,2,3,4}_*.py``
+After implementing the names listed in ``infra2027/part{1,2,3,4,5}_*.py``
 (signatures and contracts are in ``docs/assignment1_handout.md``), import your
 classes/functions and return them from the corresponding adapters below.
 """
@@ -127,4 +127,78 @@ def run_fp8_block_scaled_gemm_nt(
     raise NotImplementedError(
         "Wire your fp8_block_scaled_gemm_nt into tests/adapters.run_fp8_block_scaled_gemm_nt "
         "(see docs/assignment1_handout.md Section 5)."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Part 5: GPU Paged KV Engine, Decode CUDA Graph & Async Stream Overlap
+# ---------------------------------------------------------------------------
+def get_paged_kv_cache_tensor(
+    num_layers: int,
+    num_pages: int,
+    num_kv_heads: int,
+    page_size: int,
+    head_dim: int,
+    dtype: torch.dtype = torch.bfloat16,
+    device: torch.device | str = "cpu",
+) -> Any:
+    raise NotImplementedError(
+        "Wire your PagedKVCacheTensor into tests/adapters.get_paged_kv_cache_tensor "
+        "(see docs/assignment1_handout.md Section 6)."
+    )
+
+
+def get_page_table(
+    max_running_reqs: int,
+    max_pages_per_seq: int,
+    num_pages: int,
+    page_size: int = 16,
+    device: torch.device | str = "cpu",
+    with_token_pool: bool = True,
+) -> Any:
+    raise NotImplementedError(
+        "Wire your PageTable into tests/adapters.get_page_table "
+        "(see docs/assignment1_handout.md Section 6)."
+    )
+
+
+def run_sample_tokens(
+    logits: torch.Tensor,
+    temperatures: torch.Tensor,
+    top_ks: torch.Tensor | None = None,
+    top_ps: torch.Tensor | None = None,
+) -> torch.Tensor:
+    raise NotImplementedError(
+        "Wire your sample_tokens into tests/adapters.run_sample_tokens "
+        "(see docs/assignment1_handout.md Section 6)."
+    )
+
+
+def get_graph_runner(
+    model: Any,
+    kv_cache: Any,
+    page_table: Any,
+    max_bs: int = 32,
+    graph_bs_list: list[int] | None = None,
+    device: torch.device | str = "cuda",
+    attn_fn: Callable | None = None,
+) -> Any:
+    raise NotImplementedError(
+        "Wire your GraphRunner into tests/adapters.get_graph_runner "
+        "(see docs/assignment1_handout.md Section 6)."
+    )
+
+
+def get_async_overlap_engine(
+    model: Any,
+    kv_cache: Any,
+    page_table: Any,
+    *,
+    graph_runner: Any | None = None,
+    attn_fn: Callable | None = None,
+    device: torch.device | str = "cuda",
+) -> Any:
+    raise NotImplementedError(
+        "Wire your AsyncOverlapEngine into tests/adapters.get_async_overlap_engine "
+        "(see docs/assignment1_handout.md Section 6)."
     )
