@@ -2,24 +2,26 @@
 
 CS336-style starter repository and companion handout (`docs/infra2027_assignment1.pdf`) for **Q1** of the 2027 Systems & Kernel Learning Plan.
 
+Student files under `infra2027/part{1,2,3,4}_*.py` list only the **names** to implement. Exact signatures, tensor shapes, and behavioral contracts live in the handout (Markdown + PDF). Tests import solely through `tests/adapters.py`, which raises `NotImplementedError` until you wire your implementation.
+
 ## Repository Layout
 
 ```text
 infra2027-assignment1/
 ├── docs/
-│   ├── assignment1_handout.md       # Handout source (Markdown + LaTeX math)
+│   ├── assignment1_handout.md       # Handout source (Markdown + LaTeX math; canonical signatures)
 │   └── infra2027_assignment1.pdf    # Compiled companion PDF handout
 ├── infra2027/
 │   ├── types.py                     # [Provided] Request, ScheduleBatch, ModelConfig
 │   ├── model.py                     # [Provided] ToyMiniLM deterministic reference model
 │   ├── engine.py                    # [Provided] MiniSGLangEngine end-to-end harness
 │   ├── reference.py                 # [Provided] FP32 reference implementations for Parts 3 & 4
-│   ├── part1_kv_cache.py            # [TODO] Part 1: KVCachePool & RadixCache
-│   ├── part2_scheduler.py           # [TODO] Part 2: Scheduler & OverlapExecutor
-│   ├── part3_paged_attention.py     # [TODO] Part 3: Triton Paged Decode Attention (GQA + Split-K)
-│   └── part4_grouped_gemm.py        # [TODO] Part 4: Contiguous/Masked Grouped GEMM + Block-Scaled FP8
+│   ├── part1_kv_cache.py            # [TODO] names only — implement KVCachePool & RadixCache
+│   ├── part2_scheduler.py           # [TODO] names only — implement Scheduler & OverlapExecutor
+│   ├── part3_paged_attention.py     # [TODO] names only — implement paged_decode_attention
+│   └── part4_grouped_gemm.py        # [TODO] names only — implement Grouped GEMM & FP8 kernels
 ├── tests/
-│   ├── adapters.py                  # CS336-style adapter interface (tests import only from here)
+│   ├── adapters.py                  # CS336-style adapters (wire your impl here)
 │   ├── conftest.py                  # Hardware guards (CPU / CUDA A100 SM80 / Hopper H100 SM90)
 │   ├── test_part1_kv_radix.py       # Part 1 CPU tests
 │   ├── test_part2_scheduler.py      # Part 2 CPU tests
@@ -34,6 +36,13 @@ infra2027-assignment1/
 └── pyproject.toml
 ```
 
+## How to implement
+
+1. Read `docs/assignment1_handout.md` (or the PDF) for the exact class/function signatures and contracts.
+2. Implement the listed names in the corresponding `infra2027/part*.py` file (start from an empty module body if you prefer).
+3. Wire your code in `tests/adapters.py`: import your classes/functions and return/call them from `get_*` / `run_*` (keep the adapter signatures unchanged).
+4. Run tests from inside this directory.
+
 ## Quick Start
 
 Run the commands below from inside the `assignment1-inference/` directory (`cd assignment1-inference`).
@@ -44,6 +53,8 @@ Run the commands below from inside the `assignment1-inference/` directory (`cd a
 uv sync --extra dev
 uv run pytest -v -m cpu
 ```
+
+Until adapters are wired, CPU tests fail with `NotImplementedError` (not import errors).
 
 ### 2. Remote Single H100 / A100 via Modal
 
@@ -58,7 +69,7 @@ modal run modal_run.py
 modal run modal_run.py --gpu A100 --pytest-args "-k paged_attention -v"
 
 # Run benchmarks on H100
-modal run modal_run.py --gpu H100 --cmd "python benchmarks/bench_grouped_gemm.py"
+modal run modal_run.py --gpu H100 --cmd "python -m benchmarks.bench_grouped_gemm"
 ```
 
 ### 3. RunPod Single H100 / A100 Pod

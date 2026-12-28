@@ -1,63 +1,64 @@
 """CS336-style adapter interface connecting tests/ to your implementation.
 
-By default, every adapter forwards to `infra2027/part{1,2,3,4}_*.py`.
-If you organize your code elsewhere, simply wire these functions/factories to your classes.
+Every pytest/benchmark entry point is defined here with a fixed signature.
+Until you wire your code, each adapter raises ``NotImplementedError``.
+
+After implementing the names listed in ``infra2027/part{1,2,3,4}_*.py``
+(signatures and contracts are in ``docs/assignment1_handout.md``), import your
+classes/functions and return them from the corresponding adapters below.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import torch
 
-from infra2027.part1_kv_cache import KVCachePool, RadixCache
-from infra2027.part2_scheduler import OverlapExecutor, Scheduler
-from infra2027.part3_paged_attention import paged_decode_attention
-from infra2027.part4_grouped_gemm import (
-    fp8_block_scaled_gemm_nt,
-    m_grouped_gemm_contiguous,
-    m_grouped_gemm_masked,
-    quantize_fp8_1x128,
-    quantize_fp8_128x128,
-)
 from infra2027.types import ScheduleBatch
 
 
 # ---------------------------------------------------------------------------
 # Part 1: Paged KV Cache Pool & RadixAttention Prefix Tree
 # ---------------------------------------------------------------------------
-def get_kv_cache_pool(num_pages: int, block_size: int = 16) -> KVCachePool:
-    return KVCachePool(num_pages=num_pages, block_size=block_size)
+def get_kv_cache_pool(num_pages: int, block_size: int = 16) -> Any:
+    raise NotImplementedError(
+        "Wire your KVCachePool into tests/adapters.get_kv_cache_pool "
+        "(see docs/assignment1_handout.md Section 2)."
+    )
 
 
-def get_radix_cache(kv_pool: KVCachePool | None = None, block_size: int = 1) -> RadixCache:
-    return RadixCache(kv_pool=kv_pool, block_size=block_size)
+def get_radix_cache(kv_pool: Any | None = None, block_size: int = 1) -> Any:
+    raise NotImplementedError(
+        "Wire your RadixCache into tests/adapters.get_radix_cache "
+        "(see docs/assignment1_handout.md Section 2)."
+    )
 
 
 # ---------------------------------------------------------------------------
 # Part 2: Continuous Batching, Chunked Prefill & Overlap Scheduling
 # ---------------------------------------------------------------------------
 def get_scheduler(
-    kv_pool: KVCachePool,
-    radix_cache: RadixCache | None = None,
+    kv_pool: Any,
+    radix_cache: Any | None = None,
     max_num_batched_tokens: int = 512,
     chunked_prefill_size: int = 256,
     max_running_requests: int = 64,
-) -> Scheduler:
-    return Scheduler(
-        kv_pool=kv_pool,
-        radix_cache=radix_cache,
-        max_num_batched_tokens=max_num_batched_tokens,
-        chunked_prefill_size=chunked_prefill_size,
-        max_running_requests=max_running_requests,
+) -> Any:
+    raise NotImplementedError(
+        "Wire your Scheduler into tests/adapters.get_scheduler "
+        "(see docs/assignment1_handout.md Section 3)."
     )
 
 
 def get_overlap_executor(
-    scheduler: Scheduler,
+    scheduler: Any,
     step_fn: Callable[[ScheduleBatch], dict[str, int]],
-) -> OverlapExecutor:
-    return OverlapExecutor(scheduler=scheduler, step_fn=step_fn)
+) -> Any:
+    raise NotImplementedError(
+        "Wire your OverlapExecutor into tests/adapters.get_overlap_executor "
+        "(see docs/assignment1_handout.md Section 3)."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -72,14 +73,9 @@ def run_paged_decode_attention(
     scale: float | None = None,
     num_splits: int = 1,
 ) -> torch.Tensor:
-    return paged_decode_attention(
-        q=q,
-        k_cache=k_cache,
-        v_cache=v_cache,
-        block_table=block_table,
-        context_lens=context_lens,
-        scale=scale,
-        num_splits=num_splits,
+    raise NotImplementedError(
+        "Wire your paged_decode_attention into tests/adapters.run_paged_decode_attention "
+        "(see docs/assignment1_handout.md Section 4)."
     )
 
 
@@ -91,7 +87,10 @@ def run_m_grouped_gemm_contiguous(
     b: torch.Tensor,
     m_indices: torch.Tensor,
 ) -> torch.Tensor:
-    return m_grouped_gemm_contiguous(a=a, b=b, m_indices=m_indices)
+    raise NotImplementedError(
+        "Wire your m_grouped_gemm_contiguous into tests/adapters.run_m_grouped_gemm_contiguous "
+        "(see docs/assignment1_handout.md Section 5)."
+    )
 
 
 def run_m_grouped_gemm_masked(
@@ -99,15 +98,24 @@ def run_m_grouped_gemm_masked(
     b: torch.Tensor,
     masked_m: torch.Tensor,
 ) -> torch.Tensor:
-    return m_grouped_gemm_masked(a=a, b=b, masked_m=masked_m)
+    raise NotImplementedError(
+        "Wire your m_grouped_gemm_masked into tests/adapters.run_m_grouped_gemm_masked "
+        "(see docs/assignment1_handout.md Section 5)."
+    )
 
 
 def run_quantize_fp8_1x128(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    return quantize_fp8_1x128(x)
+    raise NotImplementedError(
+        "Wire your quantize_fp8_1x128 into tests/adapters.run_quantize_fp8_1x128 "
+        "(see docs/assignment1_handout.md Section 5)."
+    )
 
 
 def run_quantize_fp8_128x128(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    return quantize_fp8_128x128(w)
+    raise NotImplementedError(
+        "Wire your quantize_fp8_128x128 into tests/adapters.run_quantize_fp8_128x128 "
+        "(see docs/assignment1_handout.md Section 5)."
+    )
 
 
 def run_fp8_block_scaled_gemm_nt(
@@ -116,4 +124,7 @@ def run_fp8_block_scaled_gemm_nt(
     b_fp8: torch.Tensor,
     s_b: torch.Tensor,
 ) -> torch.Tensor:
-    return fp8_block_scaled_gemm_nt(a_fp8=a_fp8, s_a=s_a, b_fp8=b_fp8, s_b=s_b)
+    raise NotImplementedError(
+        "Wire your fp8_block_scaled_gemm_nt into tests/adapters.run_fp8_block_scaled_gemm_nt "
+        "(see docs/assignment1_handout.md Section 5)."
+    )
