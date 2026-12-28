@@ -1,15 +1,15 @@
-# 2027 Infra 学习系列
+# 2027 Infra Learning Series
 
-本仓库收录 2027 年系统与推理基础设施相关的系列学习作业，各作业以独立目录存放，便于按顺序完成与对照。
+This repository collects systems and inference-infrastructure learning assignments for 2027. Each assignment lives in its own directory so you can work through them in order and compare solutions side by side.
 
-当前作业：
+Current assignment:
 
-- [**Assignment 1：推理引擎与 GPU Kernels**](assignment1-inference/) — Mini-SGLang 推理引擎与 MoE/FP8 GPU Kernels（CS336 风格 starter）
-  - 讲义 PDF：[assignment1-inference/docs/infra2027_assignment1.pdf](assignment1-inference/docs/infra2027_assignment1.pdf)（含完整接口签名与契约）
-  - Markdown 讲义：[assignment1-inference/docs/assignment1_handout.md](assignment1-inference/docs/assignment1_handout.md)
-  - 学生文件仅列出待实现名称；在 `tests/adapters.py` 中接线你的实现后再跑测试
+- [**Assignment 1: Inference Engine & GPU Kernels**](assignment1-inference/) — Mini-SGLang inference engine and MoE/FP8 GPU kernels (CS336-style starter)
+  - Handout PDF: [assignment1-inference/docs/infra2027_assignment1.pdf](assignment1-inference/docs/infra2027_assignment1.pdf) (canonical interface signatures and contracts)
+  - Markdown handout: [assignment1-inference/docs/assignment1_handout.md](assignment1-inference/docs/assignment1_handout.md)
+  - Student files list only the names to implement; wire your implementation in `tests/adapters.py` before running tests
 
-请在对应作业目录内安装依赖并运行命令，例如：
+Install dependencies and run commands from inside the corresponding assignment directory, for example:
 
 ```bash
 cd assignment1-inference
