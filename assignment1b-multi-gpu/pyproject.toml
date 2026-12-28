@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "infra2027-assignment1b"
+version = "1.0.0"
+description = "Infra2027 Assignment 1B: Multi-GPU Inference & Communication (2-GPU Edition, CS336-style starter)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.5.0",
+    "numpy>=1.26.0",
+    "einops>=0.8.0",
+    "pyyaml>=6.0",
+    "rich>=13.0",
+]
+
+[project.optional-dependencies]
+gpu = [
+    "triton>=3.1.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["infra2027_1b"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+markers = [
+    "cpu: Pure-Python/CPU 2-process gloo logic tests (run locally on Mac or any machine)",
+    "gpu: Requires CUDA GPU (A100 SM80 or H100 SM90)",
+    "multi_gpu: Requires at least 2 CUDA GPUs with NCCL (2x H100 or 2x A100)",
+]
